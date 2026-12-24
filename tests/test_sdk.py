@@ -123,6 +123,9 @@ def test_jsonrpc_id_correlation_and_duplicate_rejection() -> None:
         ]
     )
     bv = BlockVectra(transport=transport)
+    for bad_req_id in (True, 1.0, [], {}):
+        with pytest.raises(ValueError, match="request_id must be an int"):
+            bv.rpc.call("eth_mainnet", "eth_blockNumber", request_id=bad_req_id)  # type: ignore[arg-type]
     for _ in range(3):
         with pytest.raises(BlockVectraError, match="id mismatch"):
             bv.rpc.call("eth_mainnet", "eth_blockNumber", request_id=1)

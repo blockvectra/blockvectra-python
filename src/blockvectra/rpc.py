@@ -165,6 +165,8 @@ class RpcClient:
         request_id: int | str = 1,
     ) -> Any:
         """Invoke a single JSON-RPC method on `chain`."""
+        if type(request_id) not in (int, str):
+            raise ValueError("request_id must be an int (not bool) or str")
         use_public = (not self._api_key) if public is None else public
         if not use_public and not self._api_key:
             raise AuthenticationError("An API key is required when public=False")
