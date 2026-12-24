@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "blockvectra"
+version = "0.1.0"
+description = "Zero-dependency Python SDK for BlockVectra multi-chain JSON-RPC, Data API, SIWE onboarding, and AI agents."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "BlockVectra" }]
+keywords = [
+  "blockchain",
+  "ethereum",
+  "evm",
+  "json-rpc",
+  "web3",
+  "data-api",
+  "siwe",
+  "ai-agents",
+  "blockvectra",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+web3 = ["web3>=6.0"]
+siwe = ["eth-account>=0.11"]
+dev = ["pytest>=8.0", "ruff>=0.8"]
+
+[project.scripts]
+blockvectra = "blockvectra.cli:main"
+
+[project.urls]
+Homepage = "https://blockvectra.com"
+Documentation = "https://docs.blockvectra.com"
+Repository = "https://github.com/blockvectra/blockvectra-python"
+Issues = "https://github.com/blockvectra/blockvectra-python/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/blockvectra"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

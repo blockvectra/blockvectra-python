@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Lint and format check
+        run: |
+          uv run --with ruff ruff check src tests examples
+          uv run --with ruff ruff format --check src tests examples
+      - name: Run unit tests
+        run: uv run --with pytest pytest -v
+      - name: Build package
+        run: uv build
+      - name: Smoke test built wheel
+        run: |
+          uv run --no-project --with dist/blockvectra-*.whl python -c "import blockvectra; print(blockvectra.__version__)"
