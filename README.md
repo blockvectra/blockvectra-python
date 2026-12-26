@@ -38,7 +38,7 @@ Pass `api_key` explicitly or set `BLOCKVECTRA_API_KEY`:
 ```python
 from blockvectra import BlockVectra, PaymentRequiredError
 
-bv = BlockVectra(api_key="bv_...")
+bv = BlockVectra(api_key="rgw_...")
 
 try:
     block = bv.rpc.block_number("eth_mainnet")
