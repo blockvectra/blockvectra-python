@@ -18,7 +18,7 @@ from .errors import (
 )
 
 DEFAULT_TIMEOUT = 30.0
-DEFAULT_USER_AGENT = "blockvectra-python/0.1.0"
+DEFAULT_USER_AGENT = "blockvectra-python/0.1.1"
 
 
 @dataclass(frozen=True)
