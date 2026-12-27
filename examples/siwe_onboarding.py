@@ -2,15 +2,15 @@
 
 import os
 
-from blockvectra import BlockVectra, make_eth_account_signer
+from blockvectra import ConsoleClient, make_eth_account_signer
 
 
 def main() -> None:
     address = os.environ["WALLET_ADDRESS"]
     private_key = os.environ["WALLET_PRIVATE_KEY"]
 
-    bv = BlockVectra()
-    result = bv.console.siwe_signup_and_create_key(
+    console = ConsoleClient()
+    result = console.siwe_signup_and_create_key(
         address=address,
         signer=make_eth_account_signer(private_key),
         label="python-example",
