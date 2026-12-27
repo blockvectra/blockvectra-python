@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import quote
 
-from .client import BlockVectra
+from .data import DataApiClient
 from .errors import AuthenticationError
-from .rpc import DEFAULT_RPC_BASE_URL
+from .rpc import DEFAULT_RPC_BASE_URL, RpcClient
 
 
 def make_web3_provider(
@@ -53,8 +53,18 @@ def make_web3_provider(
     return HTTPProvider(endpoint, request_kwargs=request_kwargs)
 
 
-def build_agent_tools(client: BlockVectra) -> list[Callable[..., Any]]:
-    """Return plain typed Python tool functions compatible with AI agent frameworks."""
+class _AgentClient(Protocol):
+    """Public subclients used by the tools, which a proxy may switch between calls."""
+
+    @property
+    def rpc(self) -> RpcClient: ...
+
+    @property
+    def data(self) -> DataApiClient: ...
+
+
+def build_agent_tools(client: _AgentClient) -> list[Callable[..., Any]]:
+    """Return typed agent tools that resolve the current subclient on each call."""
 
     def get_supported_chains(limit: int = 20) -> list[dict[str, Any]]:
         """Return supported blockchain networks from BlockVectra's live public catalog."""

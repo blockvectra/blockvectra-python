@@ -42,7 +42,9 @@ bv = BlockVectra(api_key="rgw_...")
 
 try:
     block = bv.rpc.block_number("eth_mainnet")
-    txs = bv.data.get_address_transactions("eth_mainnet", "0x0000000000000000000000000000000000000000", limit=5)
+    txs = bv.data.get_address_transactions(
+        "eth_mainnet", "0x0000000000000000000000000000000000000000", limit=5
+    )
 except PaymentRequiredError as exc:
     print("Top up balance at:", exc.topup_url)
 ```
