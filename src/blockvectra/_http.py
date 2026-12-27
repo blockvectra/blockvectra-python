@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
+import re
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException
+from typing import Any, BinaryIO, Protocol
 
 from .errors import (
     AuthenticationError,
@@ -18,6 +25,7 @@ from .errors import (
 )
 
 DEFAULT_TIMEOUT = 30.0
+DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DEFAULT_USER_AGENT = "blockvectra-python/0.1.1"
 
 
@@ -59,7 +67,11 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_TLS_CONTEXT = ssl.create_default_context()
+_TLS_CONTEXT.minimum_version = ssl.TLSVersion.TLSv1_2
+_NO_REDIRECT_OPENER = urllib.request.build_opener(
+    _NoRedirectHandler(), urllib.request.HTTPSHandler(context=_TLS_CONTEXT)
+)
 
 
 def sanitize_url(url: str) -> str:
@@ -76,14 +88,66 @@ def sanitize_url(url: str) -> str:
 
 def validate_http_url(url: str) -> str:
     """Ensure only http/https URLs with a host are ever requested."""
+    # urlsplit can silently strip controls, so check the original input first.
+    if re.search(r"[\s\x00-\x1f\x7f]", url):
+        raise ValueError("URL must not contain control characters or whitespace")
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"Unsupported URL scheme or missing host: {sanitize_url(url)!r}")
     return url
 
 
+def _content_length(headers: Mapping[str, str]) -> int | None:
+    """Return a declared length when Transfer-Encoding is absent (urllib reads wire bytes)."""
+    length = None
+    for name, value in headers.items():
+        name = name.lower()
+        if name == "transfer-encoding":
+            return None
+        if name == "content-length" and re.fullmatch(r"[ \t]*[0-9]+[ \t]*", value):
+            try:
+                # A later duplicate must not weaken the size or truncation check.
+                length = max(length or 0, int(value))
+            except ValueError:
+                continue
+    return length
+
+
+def _read_bounded(
+    stream: BinaryIO,
+    max_bytes: int,
+    headers: Mapping[str, str],
+    *,
+    method: str = "GET",
+    status: int = 200,
+) -> bytes:
+    """Reject oversized bodies and premature EOF on length-delimited responses."""
+    too_large = f"Response body exceeds maximum allowed size of {max_bytes} bytes"
+    length = None
+    if method.upper() != "HEAD" and status not in (204, 304):
+        length = _content_length(headers)
+        if length is not None and length > max_bytes:
+            raise BlockVectraError(too_large)
+
+    body = bytearray()
+    while chunk := stream.read(min(64 * 1024, max_bytes + 1 - len(body))):
+        if len(body) + len(chunk) > max_bytes:
+            raise BlockVectraError(too_large)
+        body.extend(chunk)
+    if length is not None and len(body) < length:
+        raise BlockVectraError(
+            f"Incomplete HTTP response body: expected {length} bytes, received {len(body)}"
+        )
+    return bytes(body)
+
+
 class UrllibTransport:
     """Zero-dependency HTTP transport backed by Python's urllib.request (redirects disabled)."""
+
+    def __init__(self, max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES) -> None:
+        if type(max_response_bytes) is not int or max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be a positive integer")
+        self._max_response_bytes = max_response_bytes
 
     def send(
         self,
@@ -95,23 +159,95 @@ class UrllibTransport:
         timeout: float,
     ) -> HttpResponse:
         validate_http_url(url)
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
-                raw_headers = {k.lower(): v for k, v in resp.headers.items()}
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            try:
+                response = _NO_REDIRECT_OPENER.open(req, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                # HTTPError is also a response stream. Apply the same limit and close it.
+                response = exc
+            with response as resp:
+                raw_headers = resp.headers or {}
                 return HttpResponse(
                     status_code=resp.status,
-                    headers=raw_headers,
-                    body=resp.read(),
+                    headers={k.lower(): v for k, v in raw_headers.items()},
+                    body=_read_bounded(
+                        resp,
+                        self._max_response_bytes,
+                        raw_headers,
+                        method=method,
+                        status=resp.status,
+                    ),
                 )
-        except urllib.error.HTTPError as exc:
-            raw_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
-            payload = exc.read() if exc.fp is not None else b""
-            return HttpResponse(status_code=exc.code, headers=raw_headers, body=payload)
-        except urllib.error.URLError as exc:
-            raise BlockVectraError(f"Network error: {exc.reason}") from exc
-        except TimeoutError as exc:
-            raise BlockVectraError("Request timed out") from exc
+        except TimeoutError:
+            message = "Request timed out"
+        except ValueError:
+            # http.client can quote escaped header bytes that literal redaction would miss.
+            message = "Invalid HTTP request: [REDACTED]"
+        except (OSError, HTTPException) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            message = f"Network error: {_redact(str(reason), _request_secrets(headers))}"
+        # Do not chain the original exception, which may contain credentials.
+        raise BlockVectraError(message)
+
+
+def _request_secrets(
+    headers: Mapping[str, str], extra_secrets: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """Match complete credentials before any shorter tokens they contain."""
+    secrets = {secret for secret in extra_secrets if secret}
+    for name, raw in headers.items():
+        name = name.lower()
+        if name not in ("x-api-key", "authorization"):
+            continue
+        value = raw.strip()
+        if not value:
+            continue
+        secrets.update((raw, value))
+        if name == "authorization":
+            parts = value.split(None, 1)
+            if len(parts) == 2 and parts[0].lower() == "bearer":
+                secrets.add(parts[1])
+    return tuple(sorted(secrets, key=len, reverse=True))
+
+
+def _redact(value: Any, secrets: tuple[str, ...]) -> Any:
+    """Remove reflected credentials from JSON error fields, including object keys."""
+    if not secrets:
+        return value
+
+    # Each frame owns one child iterator. Only ancestors on the current path are cycles.
+    stack: list[tuple[int, Iterator[tuple[Any, Any]], Any]] = []
+    active: set[int] = set()
+
+    def visit(item: Any) -> Any:
+        if isinstance(item, str):
+            for secret in secrets:
+                item = item.replace(secret, "[REDACTED]")
+        elif isinstance(item, (dict, list)):
+            if id(item) in active:
+                return "[REDACTED]"
+            active.add(id(item))
+            children = iter(item.items()) if isinstance(item, dict) else enumerate(item)
+            target: Any = {} if isinstance(item, dict) else []
+            stack.append((id(item), children, target))
+            return target
+        return item
+
+    result = visit(value)
+    while stack:
+        identity, children, target = stack[-1]
+        pair = next(children, None)
+        if pair is None:
+            active.remove(identity)
+            stack.pop()
+            continue
+        key, child = pair
+        if isinstance(target, list):
+            target.append(visit(child))
+        else:
+            target[visit(key)] = visit(child)
+    return result
 
 
 def _parse_json_safe(body: bytes) -> Any:
@@ -142,14 +278,42 @@ def _extract_error_fields(payload: Any, fallback_text: str) -> tuple[str, str | 
     return fallback_text, None, payload
 
 
-def _parse_retry_after(raw: str | None) -> float | None:
+# The email parser also accepts arbitrary zones and trailing text. Limit it to
+# the three HTTP-date forms: IMF-fixdate, RFC 850, and asctime.
+_WEEKDAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+_HTTP_DATE = re.compile(
+    _WEEKDAY + r", \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT"
+    r"|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), "
+    r"\d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT"
+    r"|" + _WEEKDAY + r" [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}",
+    re.ASCII,
+)
+
+
+def _parse_retry_after(raw: str | None, now: datetime | None = None) -> float | None:
     if not raw:
         return None
-    try:
-        value = float(raw)
-        return value if value >= 0 else None
-    except ValueError:
+    raw = raw.strip(" \t")
+    if not _HTTP_DATE.fullmatch(raw):
+        try:
+            value = float(raw)
+        except ValueError:
+            return None
+        # Allow fractional delays, but no Python-specific numeric syntax.
+        if math.isfinite(value) and value >= 0 and re.fullmatch(r"[0-9.]+", raw):
+            return value
         return None
+    try:
+        deadline = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if deadline.tzinfo is None:
+        # HTTP asctime dates have no explicit zone and are always in UTC.
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return max(0.0, (deadline - current).total_seconds())
 
 
 def build_url(base_url: str, path: str, params: dict[str, Any] | None = None) -> str:
@@ -185,6 +349,7 @@ def request_json(
     body: Any = None,
     timeout: float = DEFAULT_TIMEOUT,
     user_agent: str = DEFAULT_USER_AGENT,
+    extra_secrets: Sequence[str] = (),
 ) -> tuple[Any, dict[str, str]]:
     """Send an HTTP request and return parsed JSON along with lowercased headers."""
     full_url = build_url(url, "", params=params)
@@ -200,24 +365,42 @@ def request_json(
         encoded_body = json.dumps(body, separators=(",", ":")).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
 
-    resp = transport.send(
-        method,
-        full_url,
-        headers=req_headers,
-        body=encoded_body,
-        timeout=timeout,
-    )
+    secrets = _request_secrets(req_headers, extra_secrets)
+    redacted_error: BlockVectraError | None = None
+    try:
+        resp = transport.send(
+            method,
+            full_url,
+            headers=req_headers,
+            body=encoded_body,
+            timeout=timeout,
+        )
+    except BlockVectraError as exc:
+        if not secrets:
+            raise
+        redacted_error = BlockVectraError(
+            _redact(exc.message, secrets),
+            status_code=exc.status_code,
+            request_id=_redact(exc.request_id, secrets),
+            code=_redact(exc.code, secrets),
+            data=_redact(exc.data, secrets),
+        )
+    if redacted_error is not None:
+        # Raise outside the except block so __context__ does not retain unsanitized secrets.
+        raise redacted_error
     payload = _parse_json_safe(resp.body)
-    request_id = resp.headers.get("x-bv-request-id")
-
-    if 200 <= resp.status_code < 300:
-        if payload is None and resp.body:
-            raise BlockVectraError(
-                "Invalid JSON response from server",
-                status_code=resp.status_code,
-                request_id=request_id,
-            )
+    success = 200 <= resp.status_code < 300
+    if success and (payload is not None or not resp.body):
         return payload, resp.headers
+
+    secrets = _request_secrets(req_headers, extra_secrets)
+    request_id = _redact(resp.headers.get("x-bv-request-id"), secrets)
+    if success:
+        raise BlockVectraError(
+            "Invalid JSON response from server",
+            status_code=resp.status_code,
+            request_id=request_id,
+        )
 
     if 300 <= resp.status_code < 400:
         raise BlockVectraError(
@@ -228,7 +411,13 @@ def request_json(
 
     fallback = f"HTTP {resp.status_code}"
     message, code, data = _extract_error_fields(payload, fallback)
-    topup_url = extract_topup_url(headers=resp.headers, data=payload, message=message)
+    # Check trust against the original URL before replacing reflected credentials.
+    topup_url = _redact(
+        extract_topup_url(headers=resp.headers, data=payload, message=message), secrets
+    )
+    message = _redact(message, secrets)
+    code = _redact(code, secrets)
+    data = _redact(data, secrets)
 
     if resp.status_code == 402:
         raise PaymentRequiredError(
@@ -242,7 +431,7 @@ def request_json(
     if resp.status_code == 429:
         raise RateLimitError(
             message,
-            retry_after=_parse_retry_after(resp.headers.get("retry-after")),
+            retry_after=_parse_retry_after(_redact(resp.headers.get("retry-after"), secrets)),
             topup_url=topup_url,
             status_code=429,
             request_id=request_id,
