@@ -11,6 +11,8 @@ from ._http import (
     DEFAULT_USER_AGENT,
     HttpTransport,
     UrllibTransport,
+    _redact,
+    _request_secrets,
     build_url,
     request_json,
     sanitize_url,
@@ -178,6 +180,7 @@ class ConsoleClient:
             "POST",
             build_url(self._console_base_url, "/auth/siwe/login"),
             body=body,
+            extra_secrets=(signature,),
             timeout=self._timeout,
             user_agent=self._user_agent,
         )
@@ -215,46 +218,55 @@ class ConsoleClient:
 
     def list_keys(self, session_token: str) -> list[dict[str, Any]]:
         """List API keys for the authenticated account (`GET /v1/keys`)."""
+        headers = self._bearer(session_token)
         payload, _ = request_json(
             self._transport,
             "GET",
             build_url(self._console_base_url, "/keys"),
-            headers=self._bearer(session_token),
+            headers=headers,
             timeout=self._timeout,
             user_agent=self._user_agent,
         )
         if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
-            raise BlockVectraError("Unexpected response shape from GET /v1/keys", data=payload)
+            raise BlockVectraError(
+                "Unexpected response shape from GET /v1/keys",
+                data=_redact(payload, _request_secrets(headers)),
+            )
         return payload["items"]
 
     def balance(self, session_token: str) -> dict[str, Any]:
         """Fetch current account balance and plan limits (`GET /v1/balance`)."""
+        headers = self._bearer(session_token)
         payload, _ = request_json(
             self._transport,
             "GET",
             build_url(self._console_base_url, "/balance"),
-            headers=self._bearer(session_token),
+            headers=headers,
             timeout=self._timeout,
             user_agent=self._user_agent,
         )
         if not isinstance(payload, dict):
-            raise BlockVectraError("Unexpected response shape from GET /v1/balance", data=payload)
+            raise BlockVectraError(
+                "Unexpected response shape from GET /v1/balance",
+                data=_redact(payload, _request_secrets(headers)),
+            )
         return payload
 
     def deposit_address(self, *, api_key: str | None = None) -> dict[str, Any]:
         """Fetch the account's on-chain top-up deposit address (`GET /v1/topup/deposit-address`)."""
+        headers = self._api_key_headers(api_key)
         payload, _ = request_json(
             self._transport,
             "GET",
             build_url(self._topup_base_url, "/v1/topup/deposit-address"),
-            headers=self._api_key_headers(api_key),
+            headers=headers,
             timeout=self._timeout,
             user_agent=self._user_agent,
         )
         if not isinstance(payload, dict):
             raise BlockVectraError(
                 "Unexpected response shape from GET /v1/topup/deposit-address",
-                data=payload,
+                data=_redact(payload, _request_secrets(headers)),
             )
         return payload
 
