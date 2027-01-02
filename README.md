@@ -85,6 +85,8 @@ fills = list(
 candles = build_replay_candles(fills, interval_sec=60)
 ```
 
+`fail_on_gap=True` only accepts pages with `coverage_status == "complete"` and `unresolved_gap_count == 0`; any other status (including `cold_archive`, `hot_tail` and `hot_and_cold`) raises `BlockVectraError`.
+
 ## Web3.py & AI Agent Tools
 
 ```python
