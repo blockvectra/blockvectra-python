@@ -356,12 +356,31 @@ def test_iter_replay_cursor_loop_redaction_max_pages_and_strict_fail_on_gap() ->
         {"x-hypercore-unresolved-gap-count": "2", "x-hypercore-coverage-status": "complete"},
         {"x-hypercore-unresolved-gap-count": "0", "x-hypercore-coverage-status": "partial"},
         {"x-hypercore-coverage-status": "complete"},
+        # Only a proven `complete` window passes; these statuses do not prove per-block coverage.
+        {"x-hypercore-unresolved-gap-count": "0", "x-hypercore-coverage-status": "cold_archive"},
+        {"x-hypercore-unresolved-gap-count": "0", "x-hypercore-coverage-status": "hot_tail"},
+        {"x-hypercore-unresolved-gap-count": "0", "x-hypercore-coverage-status": "hot_and_cold"},
     ):
         bv_gap = BlockVectra(
             transport=MockTransport(responses=[_json_resp({"events": []}, headers=bad_hdrs)])
         )
         with pytest.raises(BlockVectraError):
             list(bv_gap.hypercore.iter_replay(from_time_ms=1000, fail_on_gap=True))
+
+    # The only window `fail_on_gap` accepts is `complete` with zero unresolved gaps.
+    ok_transport = MockTransport(
+        responses=[
+            _json_resp(
+                {"events": []},
+                headers={
+                    "x-hypercore-unresolved-gap-count": "0",
+                    "x-hypercore-coverage-status": "complete",
+                },
+            )
+        ]
+    )
+    bv_ok = BlockVectra(transport=ok_transport)
+    assert list(bv_ok.hypercore.iter_replay(from_time_ms=1000, fail_on_gap=True)) == []
 
     bv_speed = BlockVectra(transport=MockTransport(responses=[]))
     for bad_speed in (-1, math.nan, math.inf, True):

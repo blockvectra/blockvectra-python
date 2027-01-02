@@ -40,7 +40,8 @@ BULK_DATASETS: dict[str, str] = {
     "fills": "node_fills_by_block",
     "misc_events": "misc_events_by_block",
 }
-COMPLETE_COVERAGE_STATUSES = frozenset({"complete", "cold_archive", "hot_tail", "hot_and_cold"})
+# `fail_on_gap` passes only a proven-complete window, as in the TypeScript SDK and MCP bridge.
+FAIL_ON_GAP_COVERAGE_STATUS = "complete"
 MAX_BULK_WINDOW_MS = 90 * 86_400_000
 
 _ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -581,7 +582,7 @@ class HyperCoreClient:
         )
         hc_headers = parse_hypercore_headers(raw_headers, secrets=secrets)
         if fail_on_gap:
-            if hc_headers.coverage_status not in COMPLETE_COVERAGE_STATUSES:
+            if hc_headers.coverage_status != FAIL_ON_GAP_COVERAGE_STATUS:
                 raise BlockVectraError(
                     "HyperCore replay requires complete coverage status, "
                     f"got {hc_headers.coverage_status!r}"
@@ -607,7 +608,11 @@ class HyperCoreClient:
         wallet: str | None = None,
         fail_on_gap: bool = False,
     ) -> ReplayPage:
-        """Fetch one page from `GET /v1/hypercore/replay` with fail-closed header validation."""
+        """Fetch one page from `GET /v1/hypercore/replay` with fail-closed header validation.
+
+        `fail_on_gap=True` accepts a page only when `coverage_status == "complete"` and
+        `unresolved_gap_count == 0`.
+        """
         page, _ = self._replay_page_with_secrets(
             stream=stream,
             from_time_ms=from_time_ms,
@@ -639,6 +644,8 @@ class HyperCoreClient:
         - `speed=None` or `speed=0` replays at full speed (MAX); `speed > 0` paces events locally
           via `sleep_fn` (`delta_ms / 1000.0 / speed`) with zero server-side sleeping.
         - Fails closed on cursor loops and `max_pages` exhaustion (never silently truncates).
+        - `fail_on_gap=True` accepts a page only when `coverage_status == "complete"` and
+          `unresolved_gap_count == 0`.
         - Treats `404 no_data` on continuation pages as a clean end-of-stream.
         """
         if type(max_pages) is not int or max_pages <= 0:
