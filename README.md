@@ -64,6 +64,27 @@ result = bv.console.siwe_signup_and_create_key(
 print("Account created:", result.account_created)
 ```
 
+## HyperCore Historical Replay & Bulk Export
+
+```python
+from blockvectra import BlockVectra, build_replay_candles
+
+bv = BlockVectra(api_key="rgw_...")
+
+# Same fill schema as live WSS /v1/hypercore/stream with local virtual clock (1x..100x or None for MAX)
+fills = list(
+    bv.hypercore.iter_replay(
+        stream="fills",
+        from_time_ms=1766620800000,
+        to_time_ms=1766624400000,
+        coin="BTC",
+        speed=10,
+        fail_on_gap=True,
+    )
+)
+candles = build_replay_candles(fills, interval_sec=60)
+```
+
 ## Web3.py & AI Agent Tools
 
 ```python

@@ -339,7 +339,7 @@ def build_url(base_url: str, path: str, params: dict[str, Any] | None = None) ->
     return validate_http_url(url)
 
 
-def request_json(
+def _request_raw_with_status(
     transport: HttpTransport,
     method: str,
     url: str,
@@ -347,14 +347,15 @@ def request_json(
     headers: dict[str, str] | None = None,
     params: dict[str, Any] | None = None,
     body: Any = None,
+    accept: str = "application/json",
     timeout: float = DEFAULT_TIMEOUT,
     user_agent: str = DEFAULT_USER_AGENT,
     extra_secrets: Sequence[str] = (),
-) -> tuple[Any, dict[str, str]]:
-    """Send an HTTP request and return parsed JSON along with lowercased headers."""
+) -> tuple[bytes, dict[str, str], int, tuple[str, ...]]:
+    """Send an HTTP request and return raw bytes, lowercased headers, status, and active secrets."""
     full_url = build_url(url, "", params=params)
     req_headers: dict[str, str] = {
-        "Accept": "application/json",
+        "Accept": accept,
         "User-Agent": user_agent,
     }
     if headers:
@@ -365,7 +366,6 @@ def request_json(
         encoded_body = json.dumps(body, separators=(",", ":")).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
 
-    secrets = _request_secrets(req_headers, extra_secrets)
     redacted_error: BlockVectraError | None = None
     try:
         resp = transport.send(
@@ -376,6 +376,7 @@ def request_json(
             timeout=timeout,
         )
     except BlockVectraError as exc:
+        secrets = _request_secrets(req_headers, extra_secrets)
         if not secrets:
             raise
         redacted_error = BlockVectraError(
@@ -388,19 +389,14 @@ def request_json(
     if redacted_error is not None:
         # Raise outside the except block so __context__ does not retain unsanitized secrets.
         raise redacted_error
-    payload = _parse_json_safe(resp.body)
-    success = 200 <= resp.status_code < 300
-    if success and (payload is not None or not resp.body):
-        return payload, resp.headers
 
+    # Re-collect secrets after transport.send() in case a custom transport injected auth headers.
     secrets = _request_secrets(req_headers, extra_secrets)
+    if 200 <= resp.status_code < 300:
+        return resp.body, resp.headers, resp.status_code, secrets
+
+    payload = _parse_json_safe(resp.body)
     request_id = _redact(resp.headers.get("x-bv-request-id"), secrets)
-    if success:
-        raise BlockVectraError(
-            "Invalid JSON response from server",
-            status_code=resp.status_code,
-            request_id=request_id,
-        )
 
     if 300 <= resp.status_code < 400:
         raise BlockVectraError(
@@ -452,4 +448,68 @@ def request_json(
         request_id=request_id,
         code=code,
         data=data,
+    )
+
+
+def request_raw(
+    transport: HttpTransport,
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    body: Any = None,
+    accept: str = "application/json",
+    timeout: float = DEFAULT_TIMEOUT,
+    user_agent: str = DEFAULT_USER_AGENT,
+    extra_secrets: Sequence[str] = (),
+) -> tuple[bytes, dict[str, str]]:
+    """Send an HTTP request and return raw response bytes with lowercased headers."""
+    raw_body, resp_headers, _, _ = _request_raw_with_status(
+        transport,
+        method,
+        url,
+        headers=headers,
+        params=params,
+        body=body,
+        accept=accept,
+        timeout=timeout,
+        user_agent=user_agent,
+        extra_secrets=extra_secrets,
+    )
+    return raw_body, resp_headers
+
+
+def request_json(
+    transport: HttpTransport,
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    params: dict[str, Any] | None = None,
+    body: Any = None,
+    timeout: float = DEFAULT_TIMEOUT,
+    user_agent: str = DEFAULT_USER_AGENT,
+    extra_secrets: Sequence[str] = (),
+) -> tuple[Any, dict[str, str]]:
+    """Send an HTTP request and return parsed JSON along with lowercased headers."""
+    raw_body, resp_headers, status_code, secrets = _request_raw_with_status(
+        transport,
+        method,
+        url,
+        headers=headers,
+        params=params,
+        body=body,
+        timeout=timeout,
+        user_agent=user_agent,
+        extra_secrets=extra_secrets,
+    )
+    payload = _parse_json_safe(raw_body)
+    if payload is not None or not raw_body:
+        return payload, resp_headers
+    request_id = _redact(resp_headers.get("x-bv-request-id"), secrets)
+    raise BlockVectraError(
+        "Invalid JSON response from server",
+        status_code=status_code,
+        request_id=request_id,
     )
