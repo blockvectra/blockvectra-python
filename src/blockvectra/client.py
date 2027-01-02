@@ -7,11 +7,12 @@ import os
 from ._http import DEFAULT_TIMEOUT, DEFAULT_USER_AGENT, HttpTransport, UrllibTransport
 from .console import DEFAULT_CONSOLE_BASE_URL, DEFAULT_TOPUP_BASE_URL, ConsoleClient
 from .data import DEFAULT_DATA_API_BASE_URL, DataApiClient
+from .hypercore import DEFAULT_HYPERCORE_BASE_URL, HyperCoreClient
 from .rpc import DEFAULT_FACTS_URL, DEFAULT_RPC_BASE_URL, RpcClient
 
 
 class BlockVectra:
-    """Unified entry point exposing `.rpc`, `.data`, and `.console` clients."""
+    """Unified entry point exposing `.rpc`, `.data`, `.hypercore`, and `.console` clients."""
 
     def __init__(
         self,
@@ -19,6 +20,7 @@ class BlockVectra:
         *,
         rpc_base_url: str = DEFAULT_RPC_BASE_URL,
         data_base_url: str = DEFAULT_DATA_API_BASE_URL,
+        hypercore_base_url: str = DEFAULT_HYPERCORE_BASE_URL,
         console_base_url: str = DEFAULT_CONSOLE_BASE_URL,
         topup_base_url: str = DEFAULT_TOPUP_BASE_URL,
         facts_url: str = DEFAULT_FACTS_URL,
@@ -43,6 +45,13 @@ class BlockVectra:
         self.data = DataApiClient(
             api_key=resolved_key,
             base_url=data_base_url,
+            timeout=timeout,
+            user_agent=user_agent,
+            transport=shared_transport,
+        )
+        self.hypercore = HyperCoreClient(
+            api_key=resolved_key,
+            base_url=hypercore_base_url,
             timeout=timeout,
             user_agent=user_agent,
             transport=shared_transport,
